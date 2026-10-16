@@ -142,7 +142,12 @@ import {
 	SessionIdError,
 	type SessionInfo,
 } from "./session/session-listing";
-import { ForkSourceNotFoundError, SessionManager, SessionMoveRefusedError } from "./session/session-manager";
+import {
+	ForkEntryNotFoundError,
+	ForkSourceNotFoundError,
+	SessionManager,
+	SessionMoveRefusedError,
+} from "./session/session-manager";
 import { sessionDirForCwd } from "./session/session-paths";
 import { forkIfMovedAway } from "./session/session-transfer";
 import { shouldShowStartupSplash } from "./startup-splash";
@@ -1380,8 +1385,11 @@ export async function createSessionManager(
 				trigger: "fork",
 				repairInterruptedTail: true,
 				sessionId,
+				// The source file is only read, so --fork-at cuts a session another process is still writing.
+				leafEntryId: parsed.forkAt,
 			});
 		} catch (err) {
+			if (err instanceof ForkEntryNotFoundError) throw new SessionResolutionError(err.message);
 			if (!(err instanceof ForkSourceNotFoundError)) throw err;
 			throw isPath ? new SessionResolutionError(err.message, SESSION_NOT_FOUND_HINT) : sessionNotFound(forkSource);
 		}

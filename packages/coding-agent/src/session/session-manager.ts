@@ -1279,6 +1279,23 @@ export class ForkSourceNotFoundError extends Error {
 	}
 }
 
+/** True for context-reset entries that end a tool-call batch's cut resolution. */
+function isBatchBoundary(entry: SessionEntry): boolean {
+	return entry.type === "reset_boundary" || entry.type === "compaction" || entry.type === "branch_summary";
+}
+
+/**
+ * Thrown by {@link SessionManager.forkFrom} when `leafEntryId` names no
+ * transcript message in the fork source. Mapped by the CLI like
+ * {@link ForkSourceNotFoundError}.
+ */
+export class ForkEntryNotFoundError extends Error {
+	constructor(entryId: string, sourcePath: string) {
+		super(`Entry "${entryId}" is not a message in session "${sourcePath}".`);
+		this.name = "ForkEntryNotFoundError";
+	}
+}
+
 /**
  * Stores and navigates an append-only conversation journal.
  *
@@ -5415,6 +5432,114 @@ export class SessionManager {
 	}
 
 	/**
+	 * The root-to-`leafId` entries a branch or fork keeps: `kept` is the path itself with its
+	 * label entries dropped, `entries` adds fresh label entries for the labels still in effect
+	 * on a kept target, and `tail` is the id a further entry appended to the cut parents on.
+	 */
+	#branchEntries(leafId: string): {
+		entries: SessionEntry[];
+		kept: SessionEntry[];
+		keptIds: Set<string>;
+		tail: string | null;
+	} {
+		const branchPath = this.getBranch(leafId);
+		if (branchPath.length === 0) throw new Error(`Entry ${leafId} not found`);
+
+		// Drop label entries from the path; recreate them fresh from the resolved map.
+		// Every kept entry lies on the forked path, so a late-usage or off-branch leaf
+		// marker no longer applies.
+		const entriesToKeep: SessionEntry[] = [];
+		for (const entry of branchPath) {
+			if (entry.type === "label") continue;
+			entriesToKeep.push(entry.activeLeafId === undefined ? entry : { ...entry, activeLeafId: undefined });
+		}
+		const keptIds = new Set(entriesToKeep.map(entry => entry.id));
+		const labels: LabelEntry[] = [];
+		let parentId = entriesToKeep[entriesToKeep.length - 1]?.id ?? null;
+		for (const [targetId, label] of this.#index.labelsInEffect()) {
+			if (!keptIds.has(targetId)) continue;
+			const labelEntry: LabelEntry = {
+				type: "label",
+				id: generateId(new Set([...keptIds, ...labels.map(entry => entry.id)])),
+				parentId,
+				timestamp: nowIso(),
+				runtime: currentRuntimeIdentity(),
+				targetId,
+				label,
+			};
+			labels.push(labelEntry);
+			parentId = labelEntry.id;
+		}
+		return { entries: [...entriesToKeep, ...labels], kept: entriesToKeep, keptIds, tail: parentId };
+	}
+
+	/**
+	 * Extend `entryId` through its batch's tool results on the selected branch, never beyond the
+	 * active leaf (an entry fork, a cut copy, navigation onto a non-user entry). Off that branch no
+	 * answer is authoritative: follow the newest recorded result rather than replay answered calls
+	 * as unanswered. Bookkeeping entries are kept only when a later matching result follows them.
+	 *
+	 * `dropUnansweredToolCalls` is for forks that cannot produce the missing results themselves (a
+	 * separate process forking a file another process is still writing): when the extended cut
+	 * would still end on an assistant message with unanswered tool calls, it ends before that
+	 * message instead, and returns null if nothing is left.
+	 */
+	resolveForkLeaf(entryId: string): string;
+	resolveForkLeaf(entryId: string, options: { dropUnansweredToolCalls: true }): string | null;
+	resolveForkLeaf(entryId: string, options?: { dropUnansweredToolCalls?: boolean }): string | null {
+		const answered = new Set<string>();
+		let batchEntry: SessionMessageEntry | undefined;
+		const branchPath = this.getBranch(entryId);
+		for (let index = branchPath.length - 1; index >= 0; index--) {
+			const entry = branchPath[index];
+			if (isBatchBoundary(entry)) break;
+			if (entry.type !== "message") continue;
+			if (entry.message.role === "toolResult") {
+				answered.add(entry.message.toolCallId);
+				continue;
+			}
+			if (entry.message.role === "assistant") batchEntry = entry;
+			break;
+		}
+		const batch = batchEntry?.message.role === "assistant" ? batchEntry.message : undefined;
+		const pending = new Set<string>();
+		for (const block of batch?.content ?? []) {
+			if (block.type === "toolCall" && !answered.has(block.id)) pending.add(block.id);
+		}
+
+		if (pending.size === 0) return entryId;
+		const active = this.getBranchView();
+		const onActivePath = active[branchPath.length - 1]?.id === entryId;
+		let index = branchPath.length;
+		let leafId = entryId;
+		let cursor = entryId;
+		while (pending.size > 0) {
+			// The active path, including its leaf, is authoritative: never pick a sibling
+			// answer there. Off it, the newest result beats replaying calls as unanswered.
+			let next: SessionEntry | undefined;
+			if (onActivePath) next = active[index++];
+			else {
+				const children = this.getChildren(cursor);
+				next =
+					children.findLast(
+						child =>
+							child.type === "message" &&
+							child.message.role === "toolResult" &&
+							pending.has(child.message.toolCallId),
+					) ?? (children.length === 1 ? children[0] : undefined);
+			}
+			if (!next) break;
+			if (next.type === "message") {
+				if (next.message.role !== "toolResult" || !pending.delete(next.message.toolCallId)) break;
+				leafId = next.id;
+			} else if (isBatchBoundary(next)) break;
+			cursor = next.id;
+		}
+		if (pending.size > 0 && options?.dropUnansweredToolCalls && batchEntry) return batchEntry.parentId;
+		return leafId;
+	}
+
+	/**
 	 * Create a new session file containing only the path from root to `leafId`.
 	 * With `copyArtifacts`, the source artifact directory is copied in the background;
 	 * the new spill manager waits for it before allocating ids or resolving
@@ -5435,23 +5560,8 @@ export class SessionManager {
 		this.#moveWriter.assertWritable();
 		const trigger = options?.trigger;
 		const sourceSessionFile = this.#sessionFile;
-		const branchPath = this.getBranch(leafId);
 		const samplingChange = this.#latestSamplingChange();
-		if (branchPath.length === 0) throw new Error(`Entry ${leafId} not found`);
-
-		// Drop label entries from the path; recreate them fresh from the resolved map.
-		// Every kept entry lies on the forked path, so a late-usage or off-branch leaf
-		// marker no longer applies.
-		const entriesToKeep: SessionEntry[] = [];
-		for (const entry of branchPath) {
-			if (entry.type === "label") continue;
-			entriesToKeep.push(entry.activeLeafId === undefined ? entry : { ...entry, activeLeafId: undefined });
-		}
-		const keptIds = new Set(entriesToKeep.map(entry => entry.id));
-		const labelsToCarry: Array<{ targetId: string; label: string }> = [];
-		for (const [targetId, label] of this.#index.labelsInEffect()) {
-			if (keptIds.has(targetId)) labelsToCarry.push({ targetId, label });
-		}
+		const { entries: branchedEntries, kept: entriesToKeep, keptIds, tail } = this.#branchEntries(leafId);
 
 		const timestamp = nowIso();
 		const newSessionId = mintSessionId();
@@ -5486,26 +5596,10 @@ export class SessionManager {
 			),
 		};
 
-		const labels: LabelEntry[] = [];
-		let parentId = entriesToKeep[entriesToKeep.length - 1]?.id ?? null;
-		for (const carried of labelsToCarry) {
-			const labelEntry: LabelEntry = {
-				type: "label",
-				id: generateId(new Set([...keptIds, ...labels.map(entry => entry.id)])),
-				parentId,
-				timestamp: nowIso(),
-				runtime: currentRuntimeIdentity(),
-				targetId: carried.targetId,
-				label: carried.label,
-			};
-			labels.push(labelEntry);
-			parentId = labelEntry.id;
-		}
-
 		this.#header = header;
-		this.#entries = [...entriesToKeep, ...labels];
+		this.#entries = branchedEntries;
 		if (samplingChange && !keptIds.has(samplingChange.id)) {
-			this.#entries.push({ ...samplingChange, parentId, activeLeafId: parentId });
+			this.#entries.push({ ...samplingChange, parentId: tail, activeLeafId: tail });
 		}
 		this.#sessionId = newSessionId;
 		this.#taskSiblingCandidate = undefined;
@@ -5605,6 +5699,14 @@ export class SessionManager {
 	 * auto-named `<timestamp>_<id>.jsonl` in `sessionDir`). Artifacts are copied
 	 * recursively by default; nested agents that deliberately share their parent's
 	 * artifact root may disable this with `copyArtifacts: false`.
+	 *
+	 * `options.leafEntryId` forks a cut of the source instead of all of it: the new
+	 * session holds the root-to-entry path through that transcript message, extended
+	 * through the tool results the source recorded for it (see {@link resolveForkLeaf}),
+	 * and records the source *file* as its `parentSession` — the lineage an in-process
+	 * entry fork writes. The source is never written to, so the cut may be taken while
+	 * its own process keeps appending.
+	 * @throws ForkEntryNotFoundError when `leafEntryId` is no message in the source
 	 */
 	static async forkFrom(
 		sourcePath: string,
@@ -5621,6 +5723,7 @@ export class SessionManager {
 			repairInterruptedTail?: boolean;
 			/** Id of the fork in place of a minted one (see {@link NewSessionOptions.sessionId}). */
 			sessionId?: string;
+			leafEntryId?: string;
 		},
 	): Promise<SessionManager> {
 		const dir = sessionDir ?? SessionManager.getDefaultSessionDir(cwd, undefined, storage);
@@ -5644,6 +5747,7 @@ export class SessionManager {
 		const history = sourceEntries.filter(entry => entry.type !== "session") as SessionEntry[];
 		const repairedUsage = normalizeLoadedUsage(history);
 		if (options?.resetInheritedCost) SessionManager.#resetInheritedUsageCost(history);
+		const leafEntryId = options?.leafEntryId;
 		// The copy loads as the source does when nothing here changed what the source's lines hold:
 		// publish those lines instead of serializing the history again. A transfer re-persists its
 		// staged entries so their blobs land in this store.
@@ -5657,6 +5761,8 @@ export class SessionManager {
 			loaded.malformedRecords === 0 &&
 			repairedUsage === 0 &&
 			!options?.resetInheritedCost &&
+			// A cut keeps only part of those lines, so it serializes its own history.
+			leafEntryId === undefined &&
 			options?.trigger !== "transfer"
 		) {
 			try {
@@ -5669,7 +5775,9 @@ export class SessionManager {
 		}
 		manager.#resetToNewSession(
 			{
-				parentSession: sourceHeader?.id,
+				// An entry fork is a cut of one specific transcript file, and records it the
+				// way an in-process entry fork does; a whole-session fork records the id.
+				parentSession: leafEntryId === undefined ? sourceHeader?.id : path.resolve(sourcePath),
 				forkTrigger: options?.trigger ?? "fork",
 				providerPromptCacheKey: SessionManager.getInheritedProviderPromptCacheKey(sourceHeader),
 				taskPromptCacheKey: sourceHeader?.taskPromptCacheKey,
@@ -5702,10 +5810,28 @@ export class SessionManager {
 				revision: manager.#bodyRevision,
 			};
 		}
+		let entries = history;
+		if (leafEntryId !== undefined) {
+			if (manager.getEntry(leafEntryId)?.type !== "message") {
+				throw new ForkEntryNotFoundError(leafEntryId, sourcePath);
+			}
+			// The source may still be running, so its unanswered tool calls stay with it:
+			// this fork cannot produce their results and must not claim they were aborted.
+			const leafId = manager.resolveForkLeaf(leafEntryId, { dropUnansweredToolCalls: true });
+			entries = leafId === null ? [] : manager.#branchEntries(leafId).entries;
+			manager.#entries = entries;
+			manager.#index.rebuild(entries);
+			// The source's inherited prefix ends where the cut does when the cut stops inside it.
+			manager.#header.inheritedThroughEntryId = inheritedMarkerWithin(
+				entries,
+				history,
+				manager.#header.inheritedThroughEntryId,
+			);
+		}
 		manager.sanitizeLoadedOpenAIResponsesReplayMetadata();
 		if (options?.repairInterruptedTail) {
-			SessionManager.#repairForkedInterruptedTail(history, manager.#index.pathTo());
-			manager.#index.rebuild(history);
+			SessionManager.#repairForkedInterruptedTail(entries, manager.#index.pathTo());
+			manager.#index.rebuild(entries);
 		}
 		manager.#forceFileCreation = true;
 		try {

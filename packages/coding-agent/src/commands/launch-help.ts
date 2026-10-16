@@ -75,6 +75,10 @@ export const launchHelp = {
 			description:
 				"Resume a session as --resume does, then go on with what its last process left unfinished (the interrupted turn and the subagents it was running)",
 		}),
+		"fork-at": Flags.string({
+			description:
+				"With --fork <session>: copy the source transcript only up to this entry id, without writing to the source",
+		}),
 		"from-claude": Flags.boolean({ description: "Import a Claude Code session into OMP" }),
 		"from-codex": Flags.boolean({ description: "Import a Codex session into OMP" }),
 		"from-agy": Flags.boolean({ description: "Import an Antigravity CLI (agy) session into OMP" }),

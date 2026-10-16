@@ -41,6 +41,8 @@ export interface OptionalFlagConfig {
 const STRING_FIELDS = {
 	"--cwd": "cwd",
 	"--fork": "fork",
+	/** `--fork-at <entryId>`: with `--fork`, copy the source transcript only up to that entry. */
+	"--fork-at": "forkAt",
 	"--provider": "provider",
 	"--model": "model",
 	"--smol": "smol",
@@ -328,6 +330,7 @@ const ONE_SHOT_LAUNCH_FLAGS: Readonly<Record<string, true>> = {
 	"--continue": true,
 	"-c": true,
 	"--fork": true,
+	"--fork-at": true,
 	"--from-claude": true,
 	"--from-codex": true,
 	"--from-agy": true,
