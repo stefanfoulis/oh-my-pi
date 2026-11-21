@@ -40,6 +40,8 @@ export interface AskDetails {
 	readonly notes?: unknown;
 	/** The deadline submitted the form's current values instead of the user. */
 	readonly timedOut?: boolean;
+	/** The user left the form to talk the questions over instead of answering; `answers` is empty. */
+	readonly chatRedirect?: boolean;
 }
 
 interface AskArgs {
@@ -62,6 +64,8 @@ export interface AskTerm {
 	readonly fallback?: string;
 	readonly answers?: readonly AskTermAnswer[];
 	readonly timedOut?: boolean;
+	/** The user left the form to talk the questions over: the head over that notice, no answers. */
+	readonly chatRedirect?: boolean;
 	/** The form as streamed so far, drawn until the call runs. */
 	readonly draft?: HtmlForm;
 	/** The args still stream in. */
@@ -69,6 +73,7 @@ export interface AskTerm {
 }
 
 const TIMED_OUT_NOTE = "auto-selected after timeout — not a user choice";
+const CHAT_REDIRECT_NOTE = "chose to chat about this instead of answering";
 const NO_ANSWER = "(no answer)";
 
 /** Model-authored text made safe for a row: no controls, tabs expanded. */
@@ -311,6 +316,14 @@ export const askPresenter: ToolPresenter<AskArgs, AskDetails> = {
 	result(result, _state, args): ToolView {
 		const answers = detailsAnswers(result.details);
 		const form = argsForm(args);
+		// The user took the questions to the conversation: show what was asked, not an empty answer list.
+		if (result.details?.chatRedirect === true) {
+			return {
+				head: askHead(namedQuestions(form)[0]),
+				body: <NoteText text={CHAT_REDIRECT_NOTE} />,
+				term: { look: "ask", chatRedirect: true } satisfies AskTerm,
+			};
+		}
 		if (!answers) {
 			const fallback = clean(resultText(result));
 			const first = result.content[0];

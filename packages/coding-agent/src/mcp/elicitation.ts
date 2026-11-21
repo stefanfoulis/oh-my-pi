@@ -56,7 +56,16 @@ type AskForm = (
  */
 export function elicitHandler(ctx: ElicitContext | undefined): MCPElicitHandler | undefined {
 	const ui = ctx?.hasUI ? ctx.ui : undefined;
-	const ask: AskForm | undefined = ui?.declinableFormDialog?.bind(ui) ?? ui?.formDialog?.bind(ui);
+	const formDialog = ui?.formDialog?.bind(ui);
+	// A host's form may answer that the user would rather talk the questions over. An elicitation
+	// has no such answer and must not report a refusal, so it reads as a form closed unanswered.
+	const ask: AskForm | undefined =
+		ui?.declinableFormDialog?.bind(ui) ??
+		(formDialog &&
+			(async (html, dialogOptions) => {
+				const answer = await formDialog(html, dialogOptions);
+				return answer && "kind" in answer ? "cancel" : answer;
+			}));
 	if (!ask) return undefined;
 	const steering = ctx?.toolCall?.steeringSignal;
 	return (serverName, request, signal) => elicitFromUser(ask, serverName, request, signal, steering);
