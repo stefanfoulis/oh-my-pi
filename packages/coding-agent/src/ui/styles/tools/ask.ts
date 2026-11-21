@@ -255,6 +255,10 @@ function paintAsk(node: UiNode, cx: PaintContext): Block {
 			}),
 		};
 	}
+	if (term?.chatRedirect) {
+		const head = statusLine(theme, { glyph: theme.fg("accent", theme.symbols.symbol("tool.ask")), title: "Ask" });
+		return { rows: wrap(`${head}\n${theme.fg("dim", "chose to chat about this instead of answering")}`, cx.width) };
+	}
 	if (term?.fallback !== undefined) {
 		const head = statusLine(theme, { glyph: statusIcon(cx, "warning"), title: "Ask" });
 		const text = term.fallback ? `${head}\n${theme.fg("dim", term.fallback)}` : head;

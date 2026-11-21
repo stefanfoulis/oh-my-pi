@@ -44,6 +44,7 @@ import type { AskToolDetails } from "./details/ask";
 import { ToolError } from "./tool-errors";
 import { isRecord, logger, prompt, untilAborted } from "@oh-my-pi/pi-utils";
 import type {
+	ExtensionAskDialogChatResult,
 	ExtensionFormDialogResult,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
@@ -72,6 +73,9 @@ const NO_NAMED_CONTROLS_ERROR =
 
 const ASK_TIMED_OUT_UNANSWERED = "The ask timed out before the user answered its required fields; no answer was given.";
 const INVALID_ASK_ERROR = "Error: ask takes one `html` string holding a <form>.";
+
+/** Opens the result when the user left the form to talk the questions over instead. */
+const CHAT_REDIRECT_TEXT = "User chose to chat about this instead of answering.";
 
 // Window after the timeout deadline within which an `undefined` answer is
 // attributed to a UI-enforced timeout (for surfaces that close the dialog at
@@ -668,7 +672,7 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 			);
 		}
 
-		let answered: ExtensionFormDialogResult | undefined;
+		let answered: ExtensionFormDialogResult | ExtensionAskDialogChatResult | undefined;
 		try {
 			if (extensionUi.formDialog) {
 				const formDialog = extensionUi.formDialog.bind(extensionUi);
@@ -690,6 +694,15 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 			throw error;
 		}
 		if (!answered) return cancelAsk();
+		if ("kind" in answered) {
+			// The user is about to say it in the conversation: end the call with what was asked, so the
+			// transcript keeps the questions their next message answers.
+			const asked = named.map(field => questions.get(field) ?? field.name);
+			return {
+				content: [{ type: "text", text: `${CHAT_REDIRECT_TEXT}\n\nQuestions asked:\n${asked.join("\n")}` }],
+				details: { answers: [], chatRedirect: true },
+			};
+		}
 		// A timeout submits what the form holds; with a required field still empty that is no answer, not data.
 		if (answered.timedOut && named.some(field => fieldError(field, answered.data[field.name!]) !== undefined)) {
 			return {

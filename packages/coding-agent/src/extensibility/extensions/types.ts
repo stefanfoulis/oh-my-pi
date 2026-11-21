@@ -196,6 +196,7 @@ export type ExtensionUISelectItem = string | ExtensionUISelectOption;
 import type { ExtensionUISearchSource } from "./search-select";
 
 import type {
+	ExtensionAskDialogChatResult,
 	ExtensionAskDialogQuestion,
 	ExtensionAskDialogResult,
 	ExtensionAskDialogSubmitResult,
@@ -477,11 +478,17 @@ export interface ExtensionUIContext {
 
 	/**
 	 * Show an HTML `<form>` (see `src/tools/html-form/parse.ts`) as an interactive form and
-	 * resolve its data on submit, `undefined` on cancel. With `timeout`, the form's current values
-	 * submit when it elapses (`timedOut: true`); input resets the countdown. Absent on hosts that
-	 * cannot draw a form; callers then fall back to field-by-field `select`/`input`/`editor`.
+	 * resolve its data on submit, `{kind:"chat"}` when the user would rather talk the questions
+	 * over (the answer an `askDialog` gives for that choice; the `ask` tool then ends its call and
+	 * leaves the answer to the conversation), `undefined` on cancel. With `timeout`, the form's
+	 * current values submit when it elapses (`timedOut: true`); input resets the countdown. Absent
+	 * on hosts that cannot draw a form; callers then fall back to field-by-field
+	 * `select`/`input`/`editor`.
 	 */
-	formDialog?(html: string, dialogOptions?: ExtensionUIDialogOptions): Promise<ExtensionFormDialogResult | undefined>;
+	formDialog?(
+		html: string,
+		dialogOptions?: ExtensionUIDialogOptions,
+	): Promise<ExtensionFormDialogResult | ExtensionAskDialogChatResult | undefined>;
 
 	/**
 	 * {@link formDialog} for a caller that tells refusing from not answering (an MCP elicitation): the

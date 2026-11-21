@@ -3611,9 +3611,8 @@ describe("ACP elicitation bridge", () => {
 				replicas: 2,
 			},
 		});
-		expect((await ctx.formDialog!(DEPLOY_FORM))?.data).toMatchObject({
-			target: "canary",
-			checks: ["lint", "smoke"],
+		expect(await ctx.formDialog!(DEPLOY_FORM)).toMatchObject({
+			data: { target: "canary", checks: ["lint", "smoke"] },
 		});
 	});
 

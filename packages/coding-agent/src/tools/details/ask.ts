@@ -8,4 +8,6 @@ export interface AskToolDetails {
 	notes?: OptionNote[];
 	/** The deadline submitted the form's current values instead of the user. */
 	timedOut?: boolean;
+	/** The user left the form to talk the questions over instead of answering; `answers` is empty. */
+	chatRedirect?: boolean;
 }
