@@ -68,9 +68,18 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
 	".svg": "image/svg+xml",
 };
 
-async function loadImage(src: string, cwd: string): Promise<{ bytes: Uint8Array; mime: string }> {
+/**
+ * One `<img src>`'s bytes and MIME type: an http(s) or `data:` URL, a `file:` URL, or a path
+ * relative to `cwd`. The MIME of a file comes from its extension, as a form's `<img>` is the
+ * agent's own markup rather than arbitrary input.
+ */
+export async function loadImage(
+	src: string,
+	cwd: string,
+	signal?: AbortSignal,
+): Promise<{ bytes: Uint8Array; mime: string }> {
 	if (/^https?:/i.test(src) || src.startsWith("data:")) {
-		const response = await fetch(src);
+		const response = await fetch(src, { signal });
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		return {
 			bytes: new Uint8Array(await response.arrayBuffer()),
