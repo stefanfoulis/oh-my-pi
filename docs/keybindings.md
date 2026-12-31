@@ -4,7 +4,7 @@ Run `/hotkeys` inside an `omp` session for the built-in shortcut reference. Appl
 
 Base editor, input, and selector actions use `tui.editor.*`, `tui.input.*`, and `tui.select.*`; application actions use `app.*`. Definitions live in `packages/coding-agent/src/config/keybindings/tui-keybindings.ts` and `packages/coding-agent/src/config/keybindings/app-keybindings.ts`; the keymap that loads `keybindings.yml` and matches keys is `packages/coding-agent/src/config/keybindings/keybindings.ts`.
 
-The `tui.select.*` actions (`up`, `down`, `pageUp`, `pageDown`, `confirm`, `cancel`) drive every list: pickers, menus, settings pages, dialogs and the setup wizard. Editor and newline bindings work in text fields, including the prompt. `tui.editor.redo` applies only to the prompt with Vim mode off. `tui.input.submit` submits single-purpose inputs (renames, labels, form fields). Home/End, Space, Tab and ←/→ in lists, and Alt+Enter as a new line in fields, stay fixed. Key hints and button tooltips show the keys you bound.
+The `tui.select.*` actions (`up`, `down`, `pageUp`, `pageDown`, `confirm`, `cancel`) drive every list: pickers, menus, settings pages, dialogs and the setup wizard. In the prompt's completion menu `tui.select.confirm` picks the highlighted row even when it also inserts a new line; such a key never sends the draft as typed. Editor and newline bindings work in text fields, including the prompt. `tui.editor.redo` applies only to the prompt with Vim mode off. `tui.input.submit` submits single-purpose inputs (renames, labels, form fields). Home/End, Space, Tab and ←/→ in lists, and Alt+Enter as a new line in fields, stay fixed. Key hints and button tooltips show the keys you bound.
 
 ## Customize keybindings
 
