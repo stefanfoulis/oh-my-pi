@@ -2299,17 +2299,24 @@ export class Composer {
 		return true;
 	}
 
-	/** Only Enter submits the draft; accepting an inline subcommand runs just the chosen row. */
-	#accept(open: Completion, via: "enter" | "complete", index = open.selected): void {
+	/**
+	 * Accept the row at `index`. Returns false when the key is left for the field to handle.
+	 *
+	 * `via` is "enter" for the send key (and a row run by mouse), "confirm" for a `tui.select.confirm` key
+	 * that does not send, and "complete" otherwise. "enter" and "confirm" treat a row alike and run a picked
+	 * command, but only "enter" sends the draft in place of a row it does not apply. Accepting an inline
+	 * subcommand runs just the chosen row.
+	 */
+	#accept(open: Completion, via: "enter" | "confirm" | "complete", index = open.selected): boolean {
 		const item = open.items[index];
-		if (this.#completion() !== open || !item) return;
+		if (this.#completion() !== open || !item) return true;
 		const value = item.value;
 		const replacing = this.#replacing;
 		if (replacing) {
 			this.#closeCompletion();
 			if (this.#text().slice(replacing.from, replacing.to) === replacing.original)
 				this.replaceRange(replacing.from, replacing.to, value);
-			return;
+			return true;
 		}
 		if (this.#predictionPopup) {
 			this.#closeCompletion();
@@ -2317,12 +2324,12 @@ export class Composer {
 			this.#insertedPrediction = value;
 			const rank = this.#predictions.peek()?.choices()?.indexOf(value) ?? -1;
 			if (rank >= 0) this.#predictions.peek()?.accepted(rank);
-			return;
+			return true;
 		}
 		const provider = this.#autocomplete;
-		if (!provider) return;
+		if (!provider) return true;
 		const { lines, line, col, before } = this.#position();
-		const enter = via === "enter";
+		const enter = via !== "complete";
 		const slash = inSubmittedSlashContext(before, lines, line);
 		const name =
 			slash &&
@@ -2339,17 +2346,20 @@ export class Composer {
 		// A pending refresh can leave old rows on screen. Never apply one to different text.
 		if (open.revision !== this.#revision || (enter && ((!open.chosen && item.descriptionMatch) || typedArg))) {
 			this.#closeCompletion();
-			if (enter && !item.inlineAction) this.submit();
-			return;
+			if (!enter || item.inlineAction) return true;
+			// A half-written message is never sent by a key that is not the send key.
+			if (via === "confirm") return false;
+			this.submit();
+			return true;
 		}
 		if (item.inlineAction && (enter || item.inlineAction.accept === "pick")) {
 			const to = this.#cursor();
 			const from = to - open.prefix.length;
 			this.#closeCompletion();
-			if (!before.endsWith(open.prefix) || this.#document.peek().overlapsAtom(from, to)) return;
+			if (!before.endsWith(open.prefix) || this.#document.peek().overlapsAtom(from, to)) return true;
 			this.#change(from, to, "", from, "edit");
 			item.inlineAction.run();
-			return;
+			return true;
 		}
 		const run = enter && name && value !== SKILL_NAMESPACE && this.#cursor() === this.#text().length;
 		const mentionItem = open.mention !== undefined && isMentionItem(item) ? item : undefined;
@@ -2359,7 +2369,7 @@ export class Composer {
 				: provider.applyCompletion(lines, line, col, item, open.prefix);
 		this.#closeCompletion();
 		const start = Math.max(this.#cursor() - col, open.mentionStart ?? this.#cursor() - open.prefix.length);
-		if (!this.#applyCompletionResult(result, start, mentionItem?.secretAtom)) return;
+		if (!this.#applyCompletionResult(result, start, mentionItem?.secretAtom)) return true;
 		const isDir = Boolean(mentionItem?.isDirectory) || isDirectoryCompletionValue(value);
 		const isNamespace = Boolean(mentionItem?.isNamespaceShortcut);
 		if (run) this.submit();
@@ -2368,6 +2378,7 @@ export class Composer {
 			if (open.prefix.startsWith("@")) void this.#complete();
 			else if (!enter) void this.#complete(true);
 		}
+		return true;
 	}
 
 	/**
@@ -2716,6 +2727,10 @@ export class Composer {
 					this.#accept(open, "complete");
 					return true;
 				}
+				// A list's confirm key picks its row even when it makes new lines in the draft. A dictation
+				// in progress keeps the draft, so it runs no command either.
+				if (!right && !this.#options.dictating?.() && bindings.matches(key, "tui.select.confirm"))
+					return this.#accept(open, "confirm");
 				return false;
 			}
 			this.#completion.set({ ...open, selected, chosen: true, effortOverride: undefined });

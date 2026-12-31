@@ -18,6 +18,7 @@ import {
 	composerShape,
 	registerComposerShape,
 } from "../../../src/ui/composer";
+import type { KeybindingsConfig } from "../../../src/config/keybindings/config-file";
 import { formatAtomChip } from "../../../src/atoms";
 import { composerShapePreviewRows } from "../../../src/ui/styles/overlays/composer-shape-preview";
 import { typeKeys, withKeybindings } from "../../helpers/tcodingagen30-composer";
@@ -415,7 +416,8 @@ describe("Enter on a command completion", () => {
 	const provider = (items: AutocompleteItem[]): AutocompleteProvider => ({
 		getSuggestions: (lines, _line, col) => {
 			const before = lines[0]!.slice(0, col);
-			return before.startsWith("/") ? { items, prefix: before } : null;
+			// A command's argument is completed on its own, after the space.
+			return before.startsWith("/") ? { items, prefix: before.slice(before.lastIndexOf(" ") + 1) } : null;
 		},
 		applyCompletion: (lines, _line, _col, item, prefix) => {
 			const inserted = item.value.startsWith("/") ? item.value : `/${item.value} `;
@@ -473,6 +475,80 @@ describe("Enter on a command completion", () => {
 		resolve(null);
 		await settle();
 		expect(composer.completing()).toBe(false);
+	});
+
+	describe("when another key sends and Enter makes new lines", () => {
+		const bindings: KeybindingsConfig = {
+			"tui.input.submit": "ctrl+enter",
+			"tui.input.newLine": ["enter", "shift+enter", "ctrl+j"],
+		};
+		const CTRL_ENTER = "\x1b[13;5u";
+
+		test.each([
+			["Enter", "\r"],
+			["Ctrl+Enter", CTRL_ENTER],
+		])("%s runs the picked command", (_name, keyText) =>
+			withKeybindings(bindings, async () => {
+				const { composer, type, sent } = make({ autocomplete: provider([{ value: "hotkeys" }]) });
+				type("/hot");
+				await settle();
+				type(keyText);
+				expect(sent).toEqual(["/hotkeys "]);
+				expect(composer.text()).toBe("");
+			}),
+		);
+
+		test("Enter picks a mention without sending", () =>
+			withKeybindings(bindings, async () => {
+				const autocomplete = fixtureProvider({ commands: [], files: [{ value: "docs/alice-notes.md" }] });
+				const { composer, type, sent } = make({ autocomplete });
+				type("@ali");
+				await settle();
+				type("\r");
+				expect(composer.text()).toBe("@docs/alice-notes.md ");
+				expect(sent).toEqual([]);
+			}));
+
+		// Rows that the send key answers by sending the draft as typed.
+		test.each([
+			["a description-only hit", { value: "model", descriptionMatch: true }, "/xyz", ""],
+			["an argument typed in full", { value: "opus" }, "/model opus", ""],
+			["rows from before the latest edit", { value: "settings" }, "/s", "x"],
+		])("Enter only breaks the line over %s", (_name, item, typed, typedWhileStale) =>
+			withKeybindings(bindings, async () => {
+				const source = provider([item]);
+				const pending = Promise.withResolvers<null>().promise;
+				const { composer, type, sent } = make({
+					autocomplete: {
+						...source,
+						// Lookups for anything typed after `typed` never answer, leaving its rows on screen.
+						getSuggestions: (lines, line, col) =>
+							col > typed.length ? pending : source.getSuggestions(lines, line, col),
+					},
+				});
+				type(typed);
+				await settle();
+				expect(composer.completing()).toBe(true);
+				if (typedWhileStale) type(typedWhileStale);
+				type("\r");
+				expect(composer.text()).toBe(`${typed}${typedWhileStale}\n`);
+				expect(composer.completing()).toBe(false);
+				expect(sent).toEqual([]);
+			}),
+		);
+
+		test.each([
+			["Ctrl+Enter when Enter makes new lines", bindings, CTRL_ENTER],
+			["Enter by default", {}, "\r"],
+		])("%s sends an argument typed in full", (_name, overrides, keyText) =>
+			withKeybindings(overrides, async () => {
+				const { type, sent } = make({ autocomplete: provider([{ value: "opus" }]) });
+				type("/model opus");
+				await settle();
+				type(keyText);
+				expect(sent).toEqual(["/model opus"]);
+			}),
+		);
 	});
 });
 
